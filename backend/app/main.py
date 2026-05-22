@@ -127,11 +127,9 @@ def _cors_headers_for_request(request: Request) -> dict[str, str]:
 # Configure CORS middleware - MUST be first middleware added
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,  # Explicitly allow these origins
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",  # Allow any localhost port
-    allow_credentials=True,
-    allow_methods=["*"],  # Allow all HTTP methods
-    allow_headers=["*"],  # Allow all headers
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
     max_age=3600,
 )
 
