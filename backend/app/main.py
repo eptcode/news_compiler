@@ -90,6 +90,7 @@ allowed_origins = [
     "http://localhost:8080",
     "https://newscompiler-production.vercel.app",
     "https://news-compiler.vercel.app",  # Vercel default project URL (hyphenated)
+    "https://news-compiler-seven.vercel.app",
 ]
 
 # Add any env-configured URL
