@@ -1,0 +1,184 @@
+================================================================================
+     news-compiler.vercel.app 网站故障诊断与修复方案
+================================================================================
+     整理日期：2026-05-22
+
+================================================================================
+一、网站架构简述
+================================================================================
+
+  前端：  Vercel (Next.js)   →  https://news-compiler.vercel.app
+  后端：  Railway (FastAPI)  →  https://newscompiler-production.up.railway.app
+  数据库：当前为 SQLite（存储在 Railway 容器内，无持久化）
+         应迁移至 Supabase (PostgreSQL) 实现数据持久化
+
+================================================================================
+二、当前存在的故障及根本原因
+================================================================================
+
+  故障 1：CORS 跨域拦截，API 请求全部失败
+  ─────────────────────────────────────────
+  现象：
+    浏览器控制台报错：
+    Access to XMLHttpRequest at 'https://newscompiler-production.up.railway.app/api/feed/categories'
+    from origin 'https://news-compiler.vercel.app' has been blocked by CORS policy:
+    No 'Access-Control-Allow-Origin' header is present on the requested resource.
+
+  根本原因：
+    Railway 上部署的后端代码中，CORS 白名单没有包含当前的 Vercel 域名
+    "news-compiler.vercel.app"。虽然 GitHub 上的最新代码（main.py 第 122 行）
+    已经写入了该域名，但 Railway 最后一次部署时的代码版本较旧，尚未包含。
+
+  ─────────────────────────────────────────
+
+  故障 2：文章全部消失，Demo 账号无法登录
+  ─────────────────────────────────────────
+  现象：
+    - 网站原本存储的新闻文章全部找不到了
+    - 之前创建的 demo 账号无法成功登录
+
+  根本原因：
+    后端默认使用 SQLite 数据库（见 backend/app/db/database.py 第 18 行：
+    DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{db_dir}/geb.db")）。
+    当前主人未单独配置 DATABASE_URL 环境变量指向 Supabase 等外部数据库，
+    因此所有用户数据、书签、行为记录等都存储在 Railway 容器内的 SQLite 文件中。
+
+    Railway 的容器文件系统是临时的（ephemeral storage）。每次发生以下事件时，
+    SQLite 数据库文件都会被清空：
+      - 后端服务重新部署
+      - 后端服务重启
+      - Railway 免费额度用完后恢复
+      - Railway 平台对容器的自动迁移
+
+    这就导致：之前注册的 demo 账号、收藏的文章、任何用户数据 = 全部丢失。
+
+  注意：即使 CORS 修好后网站能打开，也只是一个"空壳"——没有历史数据，
+        需要重新注册并使用。
+
+================================================================================
+三、修复方案（给前主人操作）
+
+  以下操作均在当前部署的同一 Railway / Vercel / Supabase 账号下完成。
+
+================================================================================
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │ 步骤 A：紧急修复 CORS（5 分钟，让网站恢复正常访问）         │
+  └─────────────────────────────────────────────────────────────┘
+
+  方式一（推荐，最快）：
+    1. 登录 https://railway.app
+    2. 进入 newscompiler-production 项目
+    3. 点击顶部的 "Redeploy" 按钮，触发重新部署
+       → 这会使用 GitHub 最新代码来构建，最新代码中 main.py 已经
+         包含 "news-compiler.vercel.app" 在 CORS 白名单内
+
+  方式二（如果 Redeploy 不可用）：
+    1. 登录 Railway → 进入项目 → Variables（环境变量）
+    2. 添加一条：
+          FRONTEND_URL = https://news-compiler.vercel.app
+    3. 保存后 Railway 会自动重启服务
+
+  ┌─────────────────────────────────────────────────────────────┐
+  │ 步骤 B：接入 Supabase 实现数据持久化（20 分钟，根治数据丢失）│
+  └─────────────────────────────────────────────────────────────┘
+
+  为什么要做这一步：
+    CORS 修好后网站能访问了，但如果继续使用 SQLite，下次 Railway 重启/重新部署
+    时，所有注册用户、书签、行为数据会再次被清空。必须把数据库换成外部的 Supabase
+    (PostgreSQL)，数据才真正持久保存。
+
+  操作步骤：
+
+  1. 注册/登录 Supabase
+     → https://supabase.com
+     → 创建新项目（免费版即可，500MB 存储）
+     → 设置数据库密码并牢记
+
+  2. 创建数据库表结构
+     → 进入 Supabase 项目 → SQL Editor → New query
+     → 打开 GitHub 仓库中的 backend/sql/supabase_schema.sql
+     → 将全部内容粘贴并执行（Run）
+     → 这会创建 users、bookmarks、likes、weread_accounts 等所有需要的表
+
+  3. 获取数据库连接串
+     → Supabase 项目 → Settings → Database
+     → 找到 "Transaction Pooler" 连接串（端口 6543 的那个）
+     → 格式类似：
+       postgresql://postgres.[项目REF]:[密码]@aws-0-[区域].pooler.supabase.com:6543/postgres
+
+  4. 配置 Railway 环境变量
+     → 登录 Railway → newscompiler-production 项目 → Variables
+     → 添加以下变量：
+
+        DATABASE_URL = postgresql://postgres.xxx:你的密码@aws-0-区域.pooler.supabase.com:6543/postgres
+        SECRET_KEY   = （生成一个至少32位的随机字符串，用于JWT签名）
+
+     → 保存后 Railway 会自动重启
+
+  5. 运行数据库迁移
+     → Railway 服务重启后，进入项目的 Shell 或本地端执行：
+       cd backend && alembic upgrade head
+     → 或者直接在 Supabase SQL Editor 执行 supabase_schema.sql 即可（步骤2已做）
+
+  6. 验证
+     → 访问 https://news-compiler.vercel.app
+     → 注册一个新账号
+     → 确认登录、浏览、书签功能均正常
+
+================================================================================
+四、如果前主人账号无法访问 / 不配合
+
+  你需要自己重建整个部署（约 30 分钟）：
+    1. 将代码推送到你自己的 GitHub 仓库
+    2. 在 Vercel 新建项目，导入你的仓库（Root Directory 设为 frontend）
+    3. 在 Railway 新建项目，导入你的仓库（自动识别 Dockerfile）
+    4. 按步骤 B 创建 Supabase 项目并配置 DATABASE_URL
+    5. 设置 Vercel 环境变量 NEXT_PUBLIC_API_URL = 你的Railway域名
+    6. 最终你将得到一个新的部署，功能与原站完全相同
+
+================================================================================
+五、防止再次发生的建议
+================================================================================
+
+  1. 务必使用 Supabase（或其他外部 PostgreSQL）替代 SQLite
+     Railway 环境变量中必须设置 DATABASE_URL
+
+  2. 在 Supabase 中开启自动备份
+     Supabase 免费版支持每日备份，确保即使误操作也能恢复
+
+  3. 定期访问网站
+     Supabase 免费版在连续 7 天无活动后会暂停项目，
+     可设置一个定时任务（如 UptimeRobot）定期请求后端 /healthz 接口
+
+  4. 环境变量清单（Railway 侧，供参考）：
+     ┌────────────────────────────┬──────────────────────────────────────┐
+     │ 变量名                      │ 说明                                  │
+     ├────────────────────────────┼──────────────────────────────────────┤
+     │ DATABASE_URL               │ Supabase 连接串（必须）                │
+     │ SECRET_KEY                 │ JWT 签名密钥（必须）                   │
+     │ FRONTEND_URL               │ Vercel 前端域名，用于 CORS（必须）     │
+     │ DEEPSEEK_API_KEY           │ AI 摘要功能用（可选，但不配的话       │
+     │                            │   AI 功能不可用）                     │
+     │ CELERY_BROKER_URL          │ Redis 地址（微信同步功能需要）        │
+     │ CELERY_RESULT_BACKEND      │ Redis 地址（微信同步功能需要）        │
+     │ PLATFORM_URL               │ WeRead 网关（微信功能需要）           │
+     └────────────────────────────┴──────────────────────────────────────┘
+
+================================================================================
+六、故障链路总图
+================================================================================
+
+  SQLite 存在 Railway 容器内
+       │
+       ▼
+  Railway 重启/重新部署
+       │
+       ├──→ SQLite 文件被清空  ──→  用户数据丢失（demo账号消失）
+       │                          文章缓存丢失
+       │
+       └──→ 旧代码未包含新域名  ──→  CORS 拦截（API 请求失败）
+
+  两条故障线同时爆发 = 用户看到的现象：网站打不开/登录失败/文章全部消失
+
+================================================================================

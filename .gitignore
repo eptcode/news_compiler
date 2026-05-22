@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.swp
+.DS_Store
+.env
+.env.local
+backend/.venv/
+backend/data/*.db
+frontend/node_modules/
+frontend/.next/
+*.tsbuildinfo
+test/node_modules/
+wewe-rss copy/
